@@ -1,0 +1,111 @@
+name: Publish Release APKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "CI workflow run ID containing the built debug APKs"
+        required: true
+        type: string
+      tag:
+        description: "Release tag (for example v5.7.1-translate.1)"
+        required: true
+        type: string
+      title:
+        description: "Release title"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark release as prerelease"
+        required: false
+        default: true
+        type: boolean
+      notes:
+        description: "Optional release notes override (uses default notes if empty)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APKs from CI run
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apks
+          pattern: PipePipe_*-debug.apk
+          merge-multiple: true
+
+      - name: Verify downloaded APKs
+        run: ls -lh apks/
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          RUN_ID: ${{ inputs.run_id }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          CUSTOM_NOTES: ${{ inputs.notes }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -n "$CUSTOM_NOTES" ]; then
+            printf '%s\n' "$CUSTOM_NOTES" > notes.md
+          else
+            cat <<EOF > notes.md
+          Unofficial fork debug build of PipePipe v5.7.1 with an optional, free built-in translation feature.
+
+          This build installs side-by-side with the official PipePipe app as **PipePipe Debug** (\`applicationIdSuffix ".debug"\`), so it won't overwrite your official app or data. It is signed with the CI debug keystore.
+
+          ### Getting started
+
+          Built-in translation is **off by default (opt-in)**. After installing:
+          1. Open **Settings -> Translation**
+          2. Turn on **Enable built-in translation**
+          3. Pick your target language (36 languages plus Follow system language) and preferred provider
+
+          ### What's included
+
+          - Free translation with no API key required: Google Translate (default, batched requests), Lingva Translate (privacy proxy), or custom/self-hosted LibreTranslate
+          - Replace-in-place mode (tap again to restore original) or show translation below original
+          - Optional inline translate buttons on feeds, search, playlists, comments/replies, live and VOD chat (tab and fullscreen side panel), video titles, descriptions, channel info, and playlist headers
+          - Global "Translate all" toolbar button on Home and standalone side-drawer pages (Recommended Videos, Recommended Lives, Top 100, Subscriptions, What's New, Bookmarked Playlists, History, Local Playlists)
+          - Separate "Translate titles" toggle in the Home/Kiosk 3-dot menu
+          - Independent per-page toggles for channels, playlists, comments (Top/Newest), and related items (button next to "Next")
+          - In-memory LRU cache (8,000 entries) with Clear Cache option in settings
+          - Built on top of PipePipe v5.7.1
+
+          ### Which APK should I download?
+
+          - \`PipePipe_5.7.1-arm64-v8a-debug.apk\`: most modern Android phones (recommended)
+          - \`PipePipe_5.7.1-armeabi-v7a-debug.apk\`: older 32-bit Android devices
+          - \`PipePipe_5.7.1-x86_64-debug.apk\` / \`PipePipe_5.7.1-x86-debug.apk\`: emulators and x86 devices
+
+          Source build: [CI run #${RUN_ID}](https://github.com/${REPO}/actions/runs/${RUN_ID})
+          Client branch: [\`ACS-ak/PipePipeClient:feat/builtin-translation\`](https://github.com/ACS-ak/PipePipeClient/tree/feat/builtin-translation)
+          EOF
+          fi
+
+          FLAGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" apks/*.apk --clobber -R "$REPO"
+            gh release edit "$TAG" --title "$TITLE" --notes-file notes.md -R "$REPO"
+          else
+            gh release create "$TAG" apks/*.apk \
+              -R "$REPO" \
+              --target main \
+              --title "$TITLE" \
+              --notes-file notes.md \
+              "${FLAGS[@]}"
+          fi
