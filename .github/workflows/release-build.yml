@@ -1,0 +1,130 @@
+name: Build and Publish Full Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (for example v5.7.1-translation)"
+        required: true
+        default: "v5.7.1-translation"
+        type: string
+      title:
+        description: "Release title"
+        required: true
+        default: "PipePipe v5.7.1 with Built-in Translation"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          java-version: 25
+          distribution: "temurin"
+          cache: 'gradle'
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Missing RELEASE_KEYSTORE_BASE64 secret"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "${{ runner.temp }}/release.jks"
+
+      - name: Build signed release APKs
+        env:
+          KEY_PATH: ${{ runner.temp }}/release.jks
+          KEY_STORE_PASSWORD: ${{ secrets.RELEASE_KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          cd PipePipeClient
+          ./gradlew assembleRelease --stacktrace -DskipFormatKtlint
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release.jks"
+
+      - name: Verify built release APKs
+        run: ls -lh PipePipeClient/app/build/outputs/apk/release/*.apk
+
+      - name: Upload release APKs as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apks
+          path: PipePipeClient/app/build/outputs/apk/release/*.apk
+
+      - name: Publish full GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          REPO: ${{ github.repository }}
+        run: |
+          cat <<EOF > release_notes.md
+          Full signed release build of PipePipe v5.7.1 with optional, free built-in translation.
+
+          This build uses the standard **PipePipe** app name and package ID (\`InfinityLoop1309.NewPipeEnhanced\`) with R8 optimization enabled, so it replaces the official PipePipe app as your main player.
+
+          ### Switching from official PipePipe
+
+          Because this APK is signed with a different key than the official PipePipe release, Android will not install it directly over the official app. To keep all your subscriptions, playlists, and history:
+          1. In your current PipePipe app, open **Settings -> Content -> Export database** and save the backup zip.
+          2. Uninstall the official PipePipe app.
+          3. Install the APK below for your device.
+          4. Open the app and go to **Settings -> Content -> Import database** to restore your backup.
+
+          Future releases built by this repository reuse the same signing key, so future updates will install directly over this version without uninstalling.
+
+          ### Enabling translation
+
+          Built-in translation is **off by default (opt-in)**:
+          1. Open **Settings -> Translation**
+          2. Turn on **Enable built-in translation**
+          3. Pick your target language (36 languages plus Follow system language) and preferred provider
+
+          ### What's included
+
+          - Free translation with no API key required: Google Translate (default, batched requests), Lingva Translate (privacy proxy), or custom/self-hosted LibreTranslate
+          - Replace-in-place mode (tap again to restore original) or show translation below original
+          - Optional inline translate buttons on feeds, search, playlists, comments/replies, live and VOD chat (tab and fullscreen side panel), video titles, descriptions, channel info, and playlist headers
+          - Global "Translate all" toolbar button on Home and standalone side-drawer pages (Recommended Videos, Recommended Lives, Top 100, Subscriptions, What's New, Bookmarked Playlists, History, Local Playlists)
+          - Separate "Translate titles" toggle in the Home/Kiosk 3-dot menu
+          - Independent per-page toggles for channels, playlists, comments (Top/Newest), and related items (button next to "Next")
+          - In-memory LRU cache (8,000 entries) with Clear Cache option in settings
+          - Based on PipePipe v5.7.1
+
+          ### Which APK should I download?
+
+          - \`PipePipe_5.7.1-arm64-v8a-release.apk\`: most modern Android phones (recommended)
+          - \`PipePipe_5.7.1-armeabi-v7a-release.apk\`: older 32-bit Android devices
+          - \`PipePipe_5.7.1-x86_64-release.apk\` / \`PipePipe_5.7.1-x86-release.apk\`: emulators and x86 devices
+
+          Build run: [Actions #${GITHUB_RUN_ID}](https://github.com/${REPO}/actions/runs/${GITHUB_RUN_ID})
+          Client branch: [\`ACS-ak/PipePipeClient:feat/builtin-translation\`](https://github.com/ACS-ak/PipePipeClient/tree/feat/builtin-translation)
+          EOF
+
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" PipePipeClient/app/build/outputs/apk/release/*.apk --clobber -R "$REPO"
+            gh release edit "$TAG" --title "$TITLE" --notes-file release_notes.md --latest --prerelease=false -R "$REPO"
+          else
+            gh release create "$TAG" PipePipeClient/app/build/outputs/apk/release/*.apk \
+              -R "$REPO" \
+              --target main \
+              --title "$TITLE" \
+              --notes-file release_notes.md \
+              --latest
+          fi
